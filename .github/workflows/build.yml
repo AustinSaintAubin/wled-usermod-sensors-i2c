@@ -15,8 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Build against WLED main (catches drift) — add release branches/tags here.
-        wled_ref: [main]
+        # WLED main (catches drift) and the latest release tag; bump the tag on new releases.
+        wled_ref: [main, v16.0.1]
         # default = MQTT on; no_mqtt exercises the WLED_DISABLE_MQTT code path,
         # which is conditionally compiled and would otherwise never be built.
         variant: [default, no_mqtt]
@@ -44,7 +44,8 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.x'
+          # WLED's build scripts accept Python 3.10-3.14 only (main refuses newer ones)
+          python-version: '3.13'
 
       - name: Cache PlatformIO
         uses: actions/cache@v4
@@ -60,11 +61,17 @@ jobs:
 
       - name: Configure WLED to include this usermod
         run: |
+          # [wled_idf] resolves to esp32_idf_V5 on WLED main (17.x) and esp32_idf_V4 on 16.x:
+          # PlatformIO searches the last extends target first and skips missing sections.
           cat > wled/platformio_override.ini <<'EOF'
+          [wled_compat_defaults]
+          lib_ignore =
+          [wled_idf]
+          extends = wled_compat_defaults, esp32_idf_V4, esp32_idf_V5
           [env:sensors_i2c_ci]
           extends = env:esp32dev
           custom_usermods = symlink://${{ github.workspace }}/wled-usermod-sensors-i2c
-          build_flags = ${common.build_flags} ${esp32_idf_V4.build_flags}
+          build_flags = ${common.build_flags} ${wled_idf.build_flags}
             -DARDUINO_USB_CDC_ON_BOOT=0
             -D I2CSDAPIN=21
             -D I2CSCLPIN=22 ${{ matrix.variant == 'no_mqtt' && '-D WLED_DISABLE_MQTT' || '' }}
@@ -75,4 +82,7 @@ jobs:
           cd wled
           pio run -e sensors_i2c_ci 2>&1 | tee build.log
           echo "--- verifying the usermod linked into the binary ---"
-          grep -q "usermod libraries found in binary: wled-usermod-sensors-i2c" build.log
+          # Check the linker map, not the log: the "usermod libraries found in
+          # binary" INFO line only exists on WLED main — release tags (v16.0.1)
+          # print different validator messages, so a log grep breaks per-ref.
+          grep -q "wled-usermod-sensors-i2c" .pio/build/sensors_i2c_ci/firmware.map
